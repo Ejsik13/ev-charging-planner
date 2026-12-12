@@ -4,8 +4,8 @@ Aplikacja webowa dla kierowców samochodów elektrycznych w Wielkiej Brytanii. P
 
 ## Wdrożenie (Live Demo)
 
-- **Frontend:** `-`
-- **Backend API (health check):** `-`
+- **Frontend:** `https://ev-charging-planner-edfm.onrender.com`
+- **Backend API (health check):** `https://ev-charging-backend-9xnr.onrender.com`
 
 *(Uwaga: backend działa w darmowym planie Render, więc pierwsze zapytanie po dłuższej bezczynności może potrwać kilkadziesiąt sekund — cold start).*
 
