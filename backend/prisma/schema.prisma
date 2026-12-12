@@ -1,0 +1,41 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Charger {
+  id           String        @id @default(cuid())
+  code         String        @unique
+  name         String
+  location     String
+  powerKw      Int           @map("power_kw")
+  connector    String
+  createdAt    DateTime      @default(now()) @map("created_at")
+  reservations Reservation[]
+
+  @@map("chargers")
+}
+
+enum ReservationStatus {
+  ACTIVE
+  CANCELLED
+}
+
+model Reservation {
+  id        String            @id @default(cuid())
+  chargerId String            @map("charger_id")
+  charger   Charger           @relation(fields: [chargerId], references: [id], onDelete: Cascade)
+  startTime DateTime          @map("start_time")
+  endTime   DateTime          @map("end_time")
+  status    ReservationStatus @default(ACTIVE)
+  note      String?
+  createdAt DateTime          @default(now()) @map("created_at")
+
+  @@index([chargerId, startTime, endTime])
+  @@index([status, startTime])
+  @@map("reservations")
+}
