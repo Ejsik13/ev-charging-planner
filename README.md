@@ -1,129 +1,133 @@
 # UK EV Charging Planner
 
-Aplikacja webowa dla kierowców samochodów elektrycznych w Wielkiej Brytanii. Pozwala sprawdzić prognozowany miks energetyczny na najbliższe 3 dni (Carbon Intensity API), wyznaczyć najczystsze okno ładowania (1–6 h) oraz zarządzać rezerwacjami ładowarek w relacyjnej bazie danych.
+> 🇵🇱 [Wersja polska (README.pl.md)](./README.pl.md)
 
-## Wdrożenie (Live Demo)
+A web application for electric vehicle drivers in the United Kingdom. It lets users check the forecasted 3-day UK energy mix (via the Carbon Intensity API), find the cleanest charging window (1–6 hours), and manage charger reservations stored in a relational database.
+
+## Live Demo
 
 - **Frontend:** `https://ev-charging-planner-edfm.onrender.com`
 - **Backend API (health check):** `https://ev-charging-backend-9xnr.onrender.com/api/health`
 
-*(Uwaga: backend działa w darmowym planie Render, więc pierwsze zapytanie po dłuższej bezczynności może potrwać kilkadziesiąt sekund — cold start).*
+_(Note: the backend runs on Render's free tier, so the first request after a period of inactivity may take up to ~50 seconds due to a cold start.)_
 
 ---
 
-## Struktura repozytorium
+## Repository Structure
 
-Projekt ma strukturę monorepo z wyraźnie rozdzielonymi, niezależnymi aplikacjami:
+The project is organized as a monorepo with two clearly separated, independent applications:
 
 ```text
 ev-charging-planner/
 ├── backend/       # Node.js 22 + Express 5 + TypeScript + Prisma + PostgreSQL (Neon)
 ├── frontend/      # React 19 + TypeScript + Vite + Tailwind CSS v4 + Recharts
-└── README.md
+├── README.md
+└── README.pl.md
 ```
 
 ---
 
-## Kluczowe decyzje projektowe
+## Key Design Decisions
 
-1. **Monorepo z dwoma niezależnymi aplikacjami**
-   Ułatwia uruchomienie, przegląd kodu i utrzymanie spójnej dokumentacji w jednym miejscu, przy jednoczesnym pełnym rozdzieleniu zależności, konfiguracji TypeScript, testów i procesu wdrożenia (`Root Directory` na Render).
+1. **Monorepo with two independent applications**
+   Keeps setup, code review, and documentation in one place while keeping dependencies, TypeScript configs, tests, and deployment (`Root Directory` on Render) completely isolated.
 
-2. **Architektura warstwowa backendu (`routes → controllers → services → repositories / clients`)**
-   Kontrolery odpowiadają wyłącznie za parsowanie/walidację żądań (Zod) i zwracanie odpowiedzi HTTP. Cała logika domenowa (obliczenia miksu, algorytm okna przesuwnego, reguły rezerwacji) znajduje się w serwisach, a dostęp do bazy i zewnętrznego API jest wydzielony do repozytoriów/klientów za interfejsami — co upraszcza utrzymanie i testowanie (Dependency Injection).
+2. **Layered backend architecture (`routes → controllers → services → repositories / clients`)**
+   Controllers only handle HTTP request parsing/validation (Zod) and responses. All business logic (energy mix aggregation, sliding-window calculation, reservation rules) lives in services, while database and external API access are abstracted behind repository/client interfaces for maintainability and testability (Dependency Injection).
 
-3. **Ochrona przed nakładaniem rezerwacji na poziomie transakcji DB**
-   Sprawdzenie kolizji czasowych i zapis nowej rezerwacji wykonywane są w jednej transakcji PostgreSQL z blokadą wiersza wybranej ładowarki (`SELECT ... FOR UPDATE`). Zapobiega to problemom *race condition*, gdy dwóch użytkowników próbuje jednocześnie zarezerwować tę samą ładowarkę, nie blokując przy tym rezerwacji innych ładowarek.
+3. **Transaction-level protection against overlapping bookings**
+   Overlap checks and booking creation run inside a single PostgreSQL transaction with a row-level lock on the selected charger (`SELECT ... FOR UPDATE`). This prevents race conditions when two users book the same charger simultaneously without blocking reservations on other chargers.
 
-4. **Soft cancel zamiast twardego usuwania**
-   Anulowanie rezerwacji zmienia jej status na `CANCELLED`, natychmiast zwalniając termin do ponownej rezerwacji przy zachowaniu historii.
+4. **Soft cancel instead of hard delete**
+   Cancelling a reservation sets its status to `CANCELLED`, immediately freeing the slot for re-booking while preserving booking history.
 
-5. **Odporność na niepełne dane z Carbon Intensity API**
-   - Zamiast odrzucać całe żądanie przy braku części slotów 30-minutowych, endpoint miksu zwraca flagi `isPartial`, `hasData` oraz liczbę dostępnych interwałów dla każdego dnia.
-   - Algorytm wyznaczania optymalnego okna dzieli posortowane interwały na ciągłe segmenty czasowe, dzięki czemu brakujący slot w API nie powoduje rozciągnięcia okna poza zadeklarowaną liczbę godzin.
+5. **Resilience to partial Carbon Intensity API data**
+   - Rather than failing the entire request when some 30-minute intervals are missing, the energy mix endpoint returns `isPartial`, `hasData`, and the number of available intervals per day.
+   - The optimal window algorithm splits sorted intervals into contiguous segments so a gap in API data never stretches a window beyond the requested duration.
 
-6. **Walidacja runtime i spójna obsługa błędów**
-   Wszystkie dane wejściowe, zmienne środowiskowe oraz odpowiedź z zewnętrznego API są walidowane przez **Zod**, a błędy domenowe trafiają do centralnego `errorHandlera` zwracającego ustandaryzowane kody błędów (`400`, `404`, `409`, `502`, `503`), które frontend mapuje na komunikaty PL/EN.
+6. **Runtime validation and consistent error handling**
+   All incoming parameters, environment variables, and external API responses are validated at runtime with **Zod**. Domain errors flow into a central `errorHandler` returning standardized error codes (`400`, `404`, `409`, `502`, `503`), which the frontend maps to localized PL/EN messages.
 
-7. **Cienki `App.tsx` i separacja logiki na frontendzie**
-   Komunikacja HTTP i zarządzanie stanem (z obsługą `AbortController`) są wydzielone do warstwy `src/api/` i custom hooków (`useEnergyMix`, `useOptimalWindow`, `useReservations`).
-
----
-
-## Strategia testowania
-
-Testy uruchomiono w **Vitest** w obu aplikacjach i skoncentrowano na obszarach o największym ryzyku błędów biznesowych:
-
-- **Backend — testy jednostkowe (`tests/energyCalculations.test.ts`, `tests/reservationService.test.ts`):**
-  - sumowanie wyłącznie źródeł czystej energii,
-  - agregacja niepełnych lub brakujących dni z zewnętrznego API,
-  - optymalne okno przechodzące przez północ oraz brak „przeskakiwania” przez dziury w danych,
-  - odrzucanie rezerwacji w przeszłości, spoza zakresu 1–6 pełnych godzin oraz błędnego anulowania.
-- **Backend — testy integracyjne API (`tests/api.test.ts` z Supertest):**
-  - pełny przepływ HTTP przez prawdziwą konfigurację `createApp()` (walidacja Zod, `errorHandler`, kody statusu),
-  - konflikt nakładających się rezerwacji na tej samej ładowarce (`409`),
-  - równoległa rezerwacja różnych ładowarek w tym samym czasie (`201`),
-  - rezerwacja stykowa (*back-to-back*) oraz zwolnienie terminu po anulowaniu,
-  - obsługa niedostępności zewnętrznego API (`502`) i niewystarczającej liczby danych prognozy (`503`).
-- **Frontend — testy komponentów, integracji i narzędzi (`src/tests/`):**
-  - stany ładowania (skeletony, blokowanie pól `disabled` w formularzach), obsługa błędów i ponawianie zapytań,
-  - wyróżnianie najczystszego dnia i obsługa dni bez danych,
-  - walidacja dat z przeszłości i wyświetlanie błędu konfliktu `409` przy rezerwacji,
-  - przepływ end-to-end w `App.test.tsx` (ładowanie danych, wyliczenie okna, anulowanie rezerwacji, zmiana języka),
-  - poprawność generowania plików CSV (escapowanie znaków) oraz ICS (tylko aktywne rezerwacje).
+7. **Thin `App.tsx` and separation of concerns on the frontend**
+   HTTP communication and state management (including `AbortController` cleanup) are extracted into `src/api/` and custom hooks (`useEnergyMix`, `useOptimalWindow`, `useReservations`).
 
 ---
 
-## Dodatki wykraczające poza wymagania
+## Testing Strategy
 
-- **Tryb jasny i ciemny (Light / Dark mode)** z zapamiętywaniem wyboru w `localStorage` i detekcją preferencji systemu.
-- **Wielojęzyczność (PL / EN)** obejmująca interfejs, nazwy źródeł energii, daty oraz komunikaty błędów.
-- **Wykres trendu udziału czystej energii w czasie** (interwały 30-minutowe na wykresie warstwowym).
-- **Szybkie przeniesienie rekomendowanego okna do formularza („Zarezerwuj to okno”)** — automatyczne wypełnienie daty i długości ładowania.
-- **Eksport rezerwacji do CSV oraz kalendarza iCalendar (`.ics`)** (gotowy do importu w Google Calendar / Outlook / Apple Calendar).
-- **Wyróżnienie najczystszego dnia** oraz obsługa niepełnych prognoz z czytelnymi oznaczeniami w UI.
-- **Opcjonalne notatki przy rezerwacji** oraz filtrowanie listy i kalendarza według wybranej ładowarki.
-- **Multi-stage Docker build** z użytkownikiem bez uprawnień `root` i strukturalnym logowaniem (**Pino**).
+Both applications use **Vitest** and focus on the highest-risk domain logic and user flows:
 
----
-
-## Endpointy API
-
-| Metoda | Ścieżka | Opis |
-| :--- | :--- | :--- |
-| `GET` | `/api/health` | Status działania serwisu |
-| `GET` | `/api/energy/mix` | 3-dniowy miks energetyczny + oś czasu 30-min |
-| `GET` | `/api/energy/optimal-window?hours=1..6` | Najczystsze okno ładowania na 2 kolejne dni |
-| `GET` | `/api/chargers` | Lista dostępnych ładowarek |
-| `GET` | `/api/reservations?chargerId=&status=` | Lista rezerwacji (`ACTIVE` / `CANCELLED` / `ALL`) |
-| `POST` | `/api/reservations` | Utworzenie rezerwacji (`chargerId`, `startTime`, `durationHours`, `note?`) |
-| `PATCH` | `/api/reservations/:id/cancel` | Anulowanie rezerwacji |
+- **Backend — unit tests (`tests/energyCalculations.test.ts`, `tests/reservationService.test.ts`):**
+  - summing only clean energy sources,
+  - aggregating partial or missing forecast days from the external API,
+  - finding optimal windows across midnight and refusing to bridge across missing slots,
+  - rejecting past start times, durations outside 1–6 whole hours, and invalid cancellations.
+- **Backend — API integration tests (`tests/api.test.ts` with Supertest):**
+  - end-to-end HTTP flow through the real `createApp()` setup (Zod validation, `errorHandler`, status codes),
+  - overlapping booking conflict on the same charger (`409`),
+  - concurrent reservations on different chargers (`201`),
+  - back-to-back bookings and slot release after cancellation,
+  - upstream API unavailability (`502`) and insufficient contiguous forecast data (`503`).
+- **Frontend — component, integration, and utility tests (`src/tests/`):**
+  - loading states (skeletons, disabled form controls), error handling, and retry flows,
+  - highlighting the cleanest day and rendering partial/missing days,
+  - client-side past-date validation and `409` conflict feedback during booking,
+  - end-to-end flow in `App.test.tsx` (loading data, computing optimal window, cancelling a booking, switching language),
+  - CSV escaping and ICS calendar export (active bookings only).
 
 ---
 
-## Uruchomienie lokalne
+## Extras Beyond Core Requirements
 
-### Wymagania
-- Node.js 20.19+ (zalecane 22 LTS)
-- Relacyjna baza PostgreSQL (np. darmowy projekt w [Neon](https://neon.tech))
+- **Light & Dark mode** persisted in `localStorage` with system preference detection.
+- **Bilingual UI (PL / EN)** covering labels, fuel names, date formatting, and error messages.
+- **Clean energy trend chart** plotting 30-minute intervals as an area chart over time.
+- **One-click "Book this window"** action that pre-fills the booking form with the recommended start time and duration.
+- **CSV and iCalendar (`.ics`) export** compatible with Google Calendar, Outlook, and Apple Calendar.
+- **Cleanest day highlight** and clear UI badges for partial/missing API forecasts.
+- **Optional booking notes** and charger filtering across both the reservation list and calendar view.
+- **Multi-stage Docker build** running as a non-root user with structured logging (**Pino**).
+
+---
+
+## API Endpoints
+
+| Method  | Path                                    | Description                                                               |
+| :------ | :-------------------------------------- | :------------------------------------------------------------------------ |
+| `GET`   | `/api/health`                           | Service health check                                                      |
+| `GET`   | `/api/energy/mix`                       | 3-day energy mix + 30-minute clean energy timeline                        |
+| `GET`   | `/api/energy/optimal-window?hours=1..6` | Cleanest charging window across the next 2 days                           |
+| `GET`   | `/api/chargers`                         | List of available chargers                                                |
+| `GET`   | `/api/reservations?chargerId=&status=`  | List reservations (`ACTIVE` / `CANCELLED` / `ALL`)                        |
+| `POST`  | `/api/reservations`                     | Create a reservation (`chargerId`, `startTime`, `durationHours`, `note?`) |
+| `PATCH` | `/api/reservations/:id/cancel`          | Cancel an active reservation                                              |
+
+---
+
+## Running Locally
+
+### Prerequisites
+
+- Node.js 20.19+ (22 LTS recommended)
+- PostgreSQL database (e.g. free tier on [Neon](https://neon.tech))
 
 ### 1. Backend
 
 ```bash
 cd backend
 cp .env.example .env
-# Uzupełnij DATABASE_URL w pliku backend/.env
+# Set DATABASE_URL in backend/.env
 npm install
 npx prisma migrate deploy
 npm run db:seed
 npm run dev
 ```
 
-Serwer uruchomi się pod adresem `http://localhost:4000`.
+The API server runs at `http://localhost:4000`.
 
 ### 2. Frontend
 
-W drugim terminalu:
+In a second terminal:
 
 ```bash
 cd frontend
@@ -132,9 +136,9 @@ npm install
 npm run dev
 ```
 
-Aplikacja uruchomi się pod adresem `http://localhost:5173`.
+The web app runs at `http://localhost:5173`.
 
-### 3. Testy i linting
+### 3. Tests & Linting
 
 ```bash
 # Backend
